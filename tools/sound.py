@@ -10,9 +10,14 @@ Needs in <dir>: voice.wav + words.json (from tools/voice.py) and sound.json:
     {"text": "cartoon whoosh", "at_word": "jembatan", "dur": 0.6},          # first time that word is spoken
     {"text": "wooden bridge creaking", "at_word": "jembatan", "nth": 2, "dur": 1.5, "gain_db": -10, "offset": -0.1},
     {"text": "big splash into a river", "at": 31.2, "dur": 1.8},           # absolute seconds
-    {"local": "pop", "at": 2.0}                                            # built-in: whoosh pop splash sting ding boing ...
+    {"local": "pop", "at": 2.0},                                           # built-in: whoosh pop splash sting ding boing ...
+    {"file": "projects/other/cache/sfx_x.mp3", "at_word": "x", "dur": 1.2} # reuse an audio file on disk (no credits)
   ]
 }
+# music may also be {"file": "projects/other/cache/music_x.mp3", "gain_db": -11}
+# long videos: "music": [{"prompt": "...", "len": 90}, {"file": "...", "from": "Ternyata"}, {"local": "mystery", "from": 312.5}]
+#   one segment per chapter, "from" = seconds or the first time a word is spoken; "len" = seconds to generate
+#   (shorter tracks loop with a crossfade, so "len": 60-90 saves ElevenLabs music credits)
 ElevenLabs results are cached in <dir>/cache/ (same text + duration = no new credits).
 """
 import hashlib
@@ -32,6 +37,9 @@ from voice import load_env  # noqa: E402
 
 FFMPEG = os.path.join(HERE, "ffmpeg", "bin", "ffmpeg.exe")
 SR = 48000
+ROOT_DIR = os.path.dirname(HERE)
+
+
 API = "https://api.elevenlabs.io/v1"
 
 
@@ -102,6 +110,36 @@ def fade(x, a=0.005, b=0.05):
     return x
 
 
+def music_track(mc, seconds, cache):
+    """one music clip: a file on disk (free), the free synth ("local"), or ElevenLabs (prompt; cached)"""
+    try:
+        if mc.get("file"):  # reuse an audio file already on disk (e.g. another project's cached track): no credits
+            return decode(os.path.join(ROOT_DIR, mc["file"]))
+        if mc.get("local"):
+            raise RuntimeError("local music requested")
+        body = {"prompt": mc["prompt"] + ". Instrumental only, no vocals.", "music_length_ms": int(seconds * 1000) + 1000,
+                "force_instrumental": True, "model_id": mc.get("model", "music_v1")}
+        return decode(eleven("music", body, cache))
+    except Exception as e:  # noqa: BLE001
+        if not mc.get("local"):
+            print(f"  music: {e} -> using the free built-in synth")
+        import synth
+        return resample(synth.music(seconds, mc.get("local") or "playful", mc.get("bpm", 105)), synth.SR)
+
+
+def loop_to(x, n, xf=2.0):
+    """repeat x with an xf-second crossfade until it is n samples long"""
+    if len(x) >= n:
+        return x[:n].copy()
+    k = min(int(xf * SR), len(x) // 3)
+    out = x.copy()
+    ramp = np.linspace(0, 1, k, dtype=np.float32)
+    while len(out) < n:
+        out[-k:] = out[-k:] * (1 - ramp) + x[:k] * ramp
+        out = np.concatenate([out, x[k:]])
+    return out[:n]
+
+
 def main():
     d = sys.argv[1] if len(sys.argv) > 1 else sys.exit(__doc__)
     cfg = json.load(open(os.path.join(d, "sound.json"), encoding="utf-8"))
@@ -115,24 +153,22 @@ def main():
     v_db = rms_db(voice[np.abs(voice) > 0.01]) if np.any(np.abs(voice) > 0.01) else -20
 
     # ---- music ----
+    # one track for the whole video, or (long videos) a list of segments, each from "from" (seconds or at_word)
+    # to the next segment; short tracks are looped with a 2 s crossfade, so a 60-90 s track can carry a chapter
     m = np.zeros(n, np.float32)
     mc = cfg.get("music")
-    if mc:
-        try:
-            if mc.get("local"):
-                raise RuntimeError("local music requested")
-            body = {"prompt": mc["prompt"] + ". Instrumental only, no vocals.", "music_length_ms": int(dur * 1000) + 1000,
-                    "force_instrumental": True, "model_id": mc.get("model", "music_v1")}
-            track = decode(eleven("music", body, cache))
-        except Exception as e:  # noqa: BLE001
-            if not mc.get("local"):
-                print(f"  music: {e} -> using the free built-in synth")
-            import synth
-            track = resample(synth.music(dur, mc.get("local") or "playful", mc.get("bpm", 105)), synth.SR)
-        track = track[:n]
-        track = fade(track, 0.02, 0.8)
-        m[:len(track)] = track
-        m *= db(v_db + float(mc.get("gain_db", -10)) - rms_db(track))
+    segs = mc if isinstance(mc, list) else ([mc] if mc else [])
+    starts = [(s_["from"] if isinstance(s_.get("from"), (int, float)) else word_time(words, s_["from"]) if s_.get("from") else 0.0)
+              for s_ in segs]
+    for i, sc in enumerate(segs):
+        a, b = starts[i], (starts[i + 1] if i + 1 < len(segs) else dur)
+        ln = int((b - a) * SR) + (int(1.5 * SR) if i + 1 < len(segs) else 0)  # overlap into the next segment
+        track = music_track(sc, float(sc.get("len", b - a)), cache)
+        track = loop_to(track, ln)
+        track = fade(track, 0.02 if i == 0 else 1.5, 0.8 if i + 1 == len(segs) else 1.5)
+        track *= db(v_db + float(sc.get("gain_db", -10)) - rms_db(track))
+        place(m, a, track)
+    if segs:
         # duck 4 dB under the narrator (smoothed), so the voice always sits on top
         from scipy.ndimage import uniform_filter1d
         act = uniform_filter1d((np.abs(v) > 0.02).astype(np.float32), int(0.25 * SR))
@@ -143,7 +179,11 @@ def main():
     for e in cfg.get("sfx", []):
         t = e["at"] if "at" in e else word_time(words, e["at_word"], e.get("nth", 1))
         t += float(e.get("offset", 0))
-        if e.get("local"):
+        if e.get("file"):  # reuse an audio file already on disk (another project's cached effect): no credits
+            clip = decode(os.path.join(ROOT_DIR, e["file"]))
+            if e.get("dur"):
+                clip = clip[:int(float(e["dur"]) * SR)]
+        elif e.get("local"):
             import synth
             clip = resample(synth.sfx(e["local"]), synth.SR)
         else:

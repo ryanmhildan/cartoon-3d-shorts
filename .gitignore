@@ -28,3 +28,12 @@ assets_src/
 # File lokal
 samples/
 branding/
+
+# Login YouTube (privat)
+client_secret*.json
+.youtube_token.json
+
+# Bahan jualan (ZIP, PDF, gambar)
+jualan/
+
+public/hidup/

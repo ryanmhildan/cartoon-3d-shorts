@@ -33,25 +33,35 @@ import { JarakShort, JARAK_FRAMES } from "./videos/jarak_jepang/Bridge";
 import jarakWords from "../projects/jarak_jepang/words.json";
 import { MaskerShort, MASKER_FRAMES } from "./videos/masker_kencing/Bridge";
 import maskerWords from "../projects/masker_kencing/words.json";
+import { WideShort, WIDE_FRAMES } from "./videos/wide/Bridge";
+import { LookTest, LOOKTEST_FRAMES } from "./videos/looktest/LookTest";
+import { CastSheet, CASTSHEET_FRAMES } from "./videos/castsheet/CastSheet";
 
 // Every short = its 3D picture + the shared word-by-word captions on top.
 // New video: import its <Short> + FRAMES + words.json and add one <Composition> below (see /generate-vidio).
-const withCaptions = (Short: React.FC, words: Word[]) => {
+const withCaptions = (Short: React.FC, words: Word[], cap: { y?: number; size?: number } = {}) => {
   const C: React.FC = () => (
     <AbsoluteFill>
       <Short />
-      <Captions words={words} />
+      <Captions words={words} {...cap} />
     </AbsoluteFill>
   );
   return C;
 };
 
 const V = { fps: 30, width: 1080, height: 1920 };
+// long horizontal videos (/generate-vidio-panjang): 1920x1080, captions low in the frame and smaller
+const H = { fps: 30, width: 1920, height: 1080 };
+const HCAP = { y: 930, size: 76 };
 
 export const Root: React.FC = () => (
   <>
     {/* example from the skill (no captions) */}
     <Composition id="BridgeShort" component={BridgeShort} durationInFrames={BRIDGE_FRAMES} {...V} />
+    {/* dunia hidup look example + recurring cast sheet + horizontal template */}
+    <Composition id="LookTest" component={LookTest} durationInFrames={LOOKTEST_FRAMES} {...V} />
+    <Composition id="CastSheet" component={CastSheet} durationInFrames={CASTSHEET_FRAMES} fps={30} width={1920} height={1080} />
+    <Composition id="WideTest" component={withCaptions(WideShort, bridgeTestWords as Word[], HCAP)} durationInFrames={WIDE_FRAMES} {...H} />
     {/* caption test: bridge picture + an Indonesian test voice's words */}
     <Composition id="CaptionTest" component={withCaptions(BridgeShort, bridgeTestWords as Word[])} durationInFrames={BRIDGE_FRAMES} {...V} />
     <Composition id="SubakWereng" component={withCaptions(SubakShort, subakWords as Word[])} durationInFrames={SUBAK_FRAMES} {...V} />
